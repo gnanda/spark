@@ -1960,6 +1960,21 @@ Here are the configs regarding to RocksDB instance of the state store provider:
     <td>False</td>
   </tr>
   <tr>
+    <td>spark.sql.streaming.stateStore.rocksdb.compactSmallFiles.enabled</td>
+    <td>Whether a RocksDB state store compacts its small SST files when it creates a snapshot</td>
+    <td>False</td>
+  </tr>
+  <tr>
+    <td>spark.sql.streaming.stateStore.rocksdb.compactSmallFiles.threshold</td>
+    <td>The number of small SST files in runs of adjacent small files that a RocksDB level must have before a snapshot compacts some of them. Must be at least 2.</td>
+    <td>200</td>
+  </tr>
+  <tr>
+    <td>spark.sql.streaming.stateStore.rocksdb.compactSmallFiles.maxSizeMBPerSnapshot</td>
+    <td>The maximum total size in MB of the small SST files that one snapshot compacts. Must be at least 2 and small enough to convert to bytes without overflowing a long.</td>
+    <td>8</td>
+  </tr>
+  <tr>
     <td>spark.sql.streaming.stateStore.rocksdb.changelogCheckpointing.enabled</td>
     <td>Whether to upload changelog instead of snapshot during RocksDB StateStore commit</td>
     <td>False</td>

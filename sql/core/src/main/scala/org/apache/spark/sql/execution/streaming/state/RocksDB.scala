@@ -90,6 +90,7 @@ class RocksDB(
   // disable WAL since we flush explicitly on commit
   private val writeOptions = new WriteOptions().setDisableWAL(true)
   private val flushOptions = new FlushOptions().setWaitForFlush(true)  // wait for flush to complete
+  private val smallSstFileCompactor = new SmallSstFileCompactor(conf, loggingId)
 
   private val bloomFilter = new BloomFilter()
   private val tableFormatConfig = new BlockBasedTableConfig()
@@ -2003,6 +2004,10 @@ class RocksDB(
       logInfo(log"Compacting")
       timeTakenMs { db.compactRange() }
     } else 0L
+    // Before the checkpoint, so that the snapshot holds the compacted files.
+    val compactSmallFilesTimeMs = timeTakenMs {
+      smallSstFileCompactor.compactSmallFiles(db, version)
+    }
 
     var snapshot: Option[RocksDBSnapshot] = None
 
@@ -2043,7 +2048,7 @@ class RocksDB(
     (snapshot,
       Map(
         "flush" -> flushTimeMs,
-        "compact" -> compactTimeMs,
+        "compact" -> (compactTimeMs + compactSmallFilesTimeMs),
         "checkpoint" -> checkpointTimeMs
       )
     )
@@ -2177,6 +2182,7 @@ class RocksDB(
       readOptions.close()
       writeOptions.close()
       flushOptions.close()
+      smallSstFileCompactor.close()
       nativeStats.close()
       rocksDbOptions.close()
       dbLogger.close()
@@ -2321,7 +2327,7 @@ class RocksDB(
     recordedMetrics = Some(metrics)
   }
 
-  private def getDBProperty(property: String): Long = db.getProperty(property).toLong
+  private[state] def getDBProperty(property: String): Long = db.getProperty(property).toLong
 
   /**
    * Returns the current memory usage of this RocksDB instance in bytes.
@@ -2748,6 +2754,9 @@ case class RocksDBConf(
     minVersionsToDelete: Long,
     minDeltasForSnapshot: Int,
     compactOnCommit: Boolean,
+    compactSmallFilesEnabled: Boolean,
+    compactSmallFilesThreshold: Int,
+    compactSmallFilesMaxSizeMBPerSnapshot: Long,
     enableChangelogCheckpointing: Boolean,
     blockSizeKB: Long,
     blockCacheSizeMB: Long,
@@ -2797,6 +2806,12 @@ object RocksDBConf {
 
   // Configuration that specifies whether to compact the RocksDB data every time data is committed
   private val COMPACT_ON_COMMIT_CONF = SQLConfEntry("compactOnCommit", "false")
+  // Configurations for compacting small SST files when a snapshot is created
+  private val COMPACT_SMALL_FILES_ENABLED_CONF = SQLConfEntry("compactSmallFiles.enabled", "false")
+  private val COMPACT_SMALL_FILES_THRESHOLD_CONF =
+    SQLConfEntry("compactSmallFiles.threshold", "200")
+  private val COMPACT_SMALL_FILES_MAX_SIZE_MB_PER_SNAPSHOT_CONF =
+    SQLConfEntry("compactSmallFiles.maxSizeMBPerSnapshot", "8")
   private val ENABLE_CHANGELOG_CHECKPOINTING_CONF = SQLConfEntry(
     "changelogCheckpointing.enabled", "false")
   private val BLOCK_SIZE_KB_CONF = SQLConfEntry("blockSizeKB", "4")
@@ -2966,11 +2981,25 @@ object RocksDBConf {
       }
     }
 
+    val compactSmallFilesThreshold = getPositiveIntConf(COMPACT_SMALL_FILES_THRESHOLD_CONF)
+    require(compactSmallFilesThreshold >= 2,
+      s"${COMPACT_SMALL_FILES_THRESHOLD_CONF.fullName} must be at least 2")
+    val compactSmallFilesMaxSizeMB =
+      getPositiveLongConf(COMPACT_SMALL_FILES_MAX_SIZE_MB_PER_SNAPSHOT_CONF)
+    // Two files below SMALL_SST_FILE_BYTES must fit without byte conversion overflow.
+    require(compactSmallFilesMaxSizeMB >= 2 &&
+      compactSmallFilesMaxSizeMB <= Long.MaxValue / (1024 * 1024),
+      s"${COMPACT_SMALL_FILES_MAX_SIZE_MB_PER_SNAPSHOT_CONF.fullName} must be between 2 and " +
+        s"${Long.MaxValue / (1024 * 1024)}")
+
     RocksDBConf(
       storeConf.minVersionsToRetain,
       storeConf.minVersionsToDelete,
       storeConf.minDeltasForSnapshot,
       getBooleanConf(COMPACT_ON_COMMIT_CONF),
+      getBooleanConf(COMPACT_SMALL_FILES_ENABLED_CONF),
+      compactSmallFilesThreshold,
+      compactSmallFilesMaxSizeMB,
       getBooleanConf(ENABLE_CHANGELOG_CHECKPOINTING_CONF),
       getPositiveLongConf(BLOCK_SIZE_KB_CONF),
       getPositiveLongConf(BLOCK_CACHE_SIZE_MB_CONF),
